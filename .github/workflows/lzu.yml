@@ -1,0 +1,92 @@
+name: LZU Notices
+on:
+  schedule:
+    - cron: '30 0 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: lzu-notices
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: seen.json
+          key: lzu-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: lzu-v1-
+      - name: Read public notices
+        run: |
+          pip install --quiet playwright
+          python -m playwright install chromium --only-shell > /tmp/install.log
+          cat > scan.py <<'PY'
+          from playwright.sync_api import sync_playwright
+          import re, json, pathlib, urllib.parse
+          sites={'学校':'https://news.lzu.edu.cn/tzgg.htm','信息学院':'https://xxxy.lzu.edu.cn/tongzhigonggao/index.html'}
+          f=pathlib.Path('seen.json')
+          old=json.loads(f.read_text()) if f.exists() else {}
+          found={}; errors=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              for name,url in sites.items():
+                  page=browser.new_page()
+                  try:
+                      response=page.goto(url,wait_until='domcontentloaded',timeout=45000)
+                      print(name,'initial HTTP',response.status,flush=True)
+                      page.wait_for_timeout(10000)
+                      print(name,'final HTTP',page.evaluate('performance.getEntriesByType("navigation")[0].responseStatus'),page.title()[:55])
+                      assert urllib.parse.urlsplit(page.url).hostname==urllib.parse.urlsplit(url).hostname
+                      rows=page.locator('li a[href]').evaluate_all('(aa)=>aa.map(a=>[a.innerText,a.href,a.closest("li").innerText])')
+                      items={}
+                      for t,u,c in rows:
+                          d=re.search(r'20\d\d-\d\d-\d\d',c)
+                          q=urllib.parse.urlsplit(u)
+                          if not d or q.scheme not in ['http','https'] or not (q.hostname or '').endswith('.lzu.edu.cn'):continue
+                          t=' '.join(t.replace(d[0],'').split())
+                          if len(t)>=6:items[u.split('#')[0]]=[d[0],t[:240]]
+                      if not items:raise ValueError('Empty notice list')
+                      found[name]=items
+                      print(name,len(items),'latest',max(items.values()))
+                  except Exception as exc:
+                      errors.append(name);print('::warning::',name,str(exc)[:170])
+                  finally:page.close()
+              browser.close()
+          pathlib.Path('data.json').write_text(json.dumps([found,errors]))
+          PY
+          python -u scan.py
+      - name: Deliver new notices
+        env:
+          QQ: ${{ secrets.QQ_EMAIL }}
+          AUTH: ${{ secrets.EMAIL_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import os,json,pathlib,smtplib,ssl
+          from email.message import EmailMessage
+          f=pathlib.Path('seen.json')
+          old=json.loads(f.read_text()) if f.exists() else {}
+          found,errors=json.load(open('data.json'))
+          changes=[]
+          for name,items in found.items():
+              if name in old:
+                  changes.extend(f'【{name}】{d}  {t}\n{u}' for u,(d,t) in items.items() if u not in old[name])
+              else:print(name,'baseline',len(items))
+              old.setdefault(name,{}).update(items)
+          print('New notices:',len(changes))
+          if changes:
+              addr=os.environ['QQ'].strip();m=EmailMessage();m['From']=m['To']=addr
+              m['Subject']=f'兰大新通知 · {len(changes)} 条'
+              m.set_content('\n\n'.join(changes))
+              with smtplib.SMTP_SSL('smtp.qq.com',465,context=ssl.create_default_context(),timeout=35) as smtp:
+                  smtp.login(addr,os.environ['AUTH'].strip());smtp.send_message(m)
+              print('SMTP accepted')
+          if old:f.write_text(json.dumps(old))
+          if errors:pathlib.Path('failed').write_text(','.join(errors))
+          PY
+      - uses: actions/cache/save@v4
+        if: hashFiles('seen.json') != ''
+        with:
+          path: seen.json
+          key: lzu-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Check coverage
+        run: if test -f failed; then cat failed; exit 1; fi
