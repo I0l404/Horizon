@@ -1,0 +1,69 @@
+name: Horizon QQ daily
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      test_only:
+        description: Send only a test email
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare email and optionally test SMTP
+        env:
+          QQ_EMAIL: ${{ secrets.QQ_EMAIL }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          TEST_ONLY: ${{ inputs.test_only }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, re, smtplib, ssl
+          from email.message import EmailMessage
+          addr = os.environ['QQ_EMAIL'].strip()
+          if not re.fullmatch(r'[A-Za-z0-9_.+-]+@qq\.com', addr, re.I):
+              raise SystemExit('Check QQ_EMAIL')
+          if not os.environ['EMAIL_PASSWORD']:
+              raise SystemExit('Missing EMAIL_PASSWORD')
+          d = pathlib.Path('data')
+          cfg = json.loads((d/'config.github.json').read_text())
+          cfg['ai']['languages'] = ['zh']
+          cfg['email'] = dict(enabled=True, smtp_server='smtp.qq.com', smtp_port=465,
+              imap_server='imap.qq.com', imap_enabled=False, email_address=addr,
+              password_env='EMAIL_PASSWORD', sender_name='Horizon Daily')
+          for channel in ('webhook','wechat'):
+              if cfg.get(channel):
+                  cfg[channel]['enabled'] = False
+          (d/'config.json').write_text(json.dumps(cfg))
+          (d/'subscribers.json').write_text(json.dumps([addr]))
+          if os.environ['TEST_ONLY'] == 'true':
+              msg = EmailMessage()
+              msg['From'] = msg['To'] = addr
+              msg['Subject'] = 'Horizon QQ SMTP test'
+              msg.set_content('QQ 邮箱收发测试成功。此邮件未调用 AI。')
+              with smtplib.SMTP_SSL('smtp.qq.com',465,context=ssl.create_default_context(),timeout=30) as smtp:
+                  smtp.login(addr,os.environ['EMAIL_PASSWORD'])
+                  smtp.send_message(msg)
+          PY
+      - uses: astral-sh/setup-uv@v6
+        if: ${{ !inputs.test_only }}
+      - if: ${{ !inputs.test_only }}
+        run: uv sync
+      - name: Generate and deliver
+        if: ${{ !inputs.test_only }}
+        env:
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          test -n "$DEEPSEEK_API_KEY" || { echo 'Missing DEEPSEEK_API_KEY'; exit 1; }
+          uv run horizon --hours 24
