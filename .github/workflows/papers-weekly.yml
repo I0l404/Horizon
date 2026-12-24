@@ -1,0 +1,31 @@
+name: Visual Decoding Weekly Innovation
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 0 * * 0'
+permissions:
+  contents: read
+concurrency: paper-weekly-innovation
+jobs:
+  weekly-innovation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: weekly_papers_seen.json
+          key: fmri-weekly-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fmri-weekly-v1-
+      - uses: actions/cache@v4
+        with:
+          path: paper_resources_cache.json
+          key: fmri-resources-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fmri-resources-v1-
+      - name: Synthesize weekly innovations and mail digest
+        env:
+          KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          QQ: ${{ secrets.QQ_EMAIL }}
+          AUTH: ${{ secrets.EMAIL_PASSWORD }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/weekly_innovation.py

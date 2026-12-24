@@ -1389,7 +1389,7 @@ class PaperResourceMatcher:
         if arxiv_id:
             scope_note += "、arXiv 页面与 HF Papers"
         if github_search_attempted:
-            scope_note += "及 GitHub 定向检索"
+            scope_note += " 及 GitHub 定向检索"
         scope_note += "，未发现可信公开仓库（不排除尚未开源或托管于非 GitHub 平台）。"
 
         return ResourceMatch(
