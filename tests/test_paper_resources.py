@@ -338,6 +338,76 @@ Uses NSD dataset and compares with MindEye2.
         self.assertIn("不排除", res.evidence_summary)
         self.assertEqual(res.hardware_info, "未知")
 
+    def test_third_party_dependency_and_template_links_on_project_page_rejected(self) -> None:
+        paper = _make_paper(
+            title="Beyond Hierarchical Alignment: Distilling Teacher Diversity for Brain Visual Decoding",
+            arxiv_id="2611.36444",
+            link="https://arxiv.org/abs/2611.36444",
+            comment="Accepted at ICLR 2027. Project page: https://ncclab-sustech.github.io/BHA-project-page/",
+        )
+        proj_html = """
+<html><head><script src="https://github.com/jdecked/twemoji"></script></head>
+<body>
+<h1>Beyond Hierarchical Alignment: Distilling Teacher Diversity for Brain Visual Decoding</h1>
+<p>We use pretrained CLIP teachers from <a href="https://github.com/mlfoundations/open_clip">OpenCLIP</a>.</p>
+<footer>Template from <a href="https://github.com/nerfies/nerfies.github.io">Nerfies</a></footer>
+</body></html>
+"""
+        open_clip_readme = "# OpenCLIP\nAn open source implementation of CLIP.\n@inproceedings{cherti2023reproducible, title={Reproducible scaling laws for contrastive language-image learning}, author={Cherti}, year={2023}\n}"
+        twemoji_readme = "# Twemoji\nTwitter Emoji for Everyone."
+
+        routes = {
+            "https://ncclab-sustech.github.io/BHA-project-page/": _html_resp(
+                "https://ncclab-sustech.github.io/BHA-project-page/", proj_html
+            ),
+            "https://api.github.com/repos/mlfoundations/open_clip": _json_resp(
+                "https://api.github.com/repos/mlfoundations/open_clip",
+                {
+                    "name": "open_clip",
+                    "full_name": "mlfoundations/open_clip",
+                    "description": "An open source implementation of CLIP.",
+                    "pushed_at": "2026-12-22T00:00:00Z",
+                    "size": 50000,
+                },
+            ),
+            "https://api.github.com/repos/mlfoundations/open_clip/readme": _json_resp(
+                "https://api.github.com/repos/mlfoundations/open_clip/readme",
+                {"encoding": "base64", "content": _b64(open_clip_readme)},
+            ),
+            "https://api.github.com/repos/mlfoundations/open_clip/contents": _json_resp(
+                "https://api.github.com/repos/mlfoundations/open_clip/contents",
+                [{"name": "src", "type": "dir"}],
+            ),
+            "https://api.github.com/repos/jdecked/twemoji": _json_resp(
+                "https://api.github.com/repos/jdecked/twemoji",
+                {
+                    "name": "twemoji",
+                    "full_name": "jdecked/twemoji",
+                    "description": "Emoji for everyone.",
+                    "pushed_at": "2026-06-01T00:00:00Z",
+                    "size": 10000,
+                },
+            ),
+            "https://api.github.com/repos/jdecked/twemoji/readme": _json_resp(
+                "https://api.github.com/repos/jdecked/twemoji/readme",
+                {"encoding": "base64", "content": _b64(twemoji_readme)},
+            ),
+            "https://api.github.com/repos/jdecked/twemoji/contents": _json_resp(
+                "https://api.github.com/repos/jdecked/twemoji/contents",
+                [{"name": "scripts", "type": "dir"}],
+            ),
+        }
+
+        def transport(url: str, headers: dict[str, str], timeout: float) -> pr.HttpResponse:
+            if url.startswith("https://api.github.com/search/repositories"):
+                return _json_resp(url, {"items": []})
+            return routes.get(url, pr.HttpResponse(404, b"", {}, url, error="http_404"))
+
+        res = pr.PaperResourceMatcher(http_client=pr.HttpClient(transport=transport)).match(paper)
+        self.assertEqual(res.status, pr.STATUS_NOT_FOUND)
+        self.assertEqual(res.repo_url, "")
+        self.assertEqual(res.project_page, "https://ncclab-sustech.github.io/BHA-project-page/")
+
     def test_needs_verification_for_404_paper_link(self) -> None:
         paper = _make_paper(comment="Code: https://github.com/alicechen/PrivateRepo")
 

@@ -752,6 +752,29 @@ def extract_author_surnames(authors: list[str]) -> list[str]:
     return surnames
 
 
+def strip_non_content_html(html_text: str) -> str:
+    """Remove scripts, styles, head, and footer boilerplate before URL scanning."""
+    cleaned = re.sub(r"(?is)<(script|style|head|footer|nav)[^>]*>.*?</\1>", " ", html_text)
+    return cleaned
+
+
+def extract_abstract_acronym(raw_abstract: str) -> str:
+    """Extract a method acronym introduced in the abstract (e.g., 'we propose BIRD')."""
+    if not raw_abstract:
+        return ""
+    patterns = [
+        r"\b(?:propose|introduce|present|develop|design)\s+(?:a\s+[\w\-\s]{0,40}?\s+(?:framework|method|model|approach|system)\s*,?\s*(?:named|called)\s+)?([A-Z][A-Za-z0-9\-]{2,18})\b",
+        r"\(([A-Z][A-Z0-9\-]{2,15})\)",
+    ]
+    skip = {"FMRI", "MRI", "NSD", "EEG", "MEG", "CLIP", "BOLD", "ROI", "SOTA", "HCP", "GOD", "NOD", "BMD", "LLM", "VLM", "CNN", "MLP", "VAE", "GAN"}
+    for pat in patterns:
+        for m in re.finditer(pat, raw_abstract):
+            cand = m.group(1).strip()
+            if cand.upper() not in skip and (cand.isupper() or re.search(r"[a-z][A-Z]", cand) or "-" in cand):
+                return cand
+    return ""
+
+
 def strip_html(html_text: str) -> str:
     cleaned = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", html_text)
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
@@ -1205,7 +1228,26 @@ class PaperResourceMatcher:
                 html_url = f"https://arxiv.org/html/{arxiv_id}"
                 html_resp = self.http.get(html_url, timeout=min(10.0, budget_left()), max_bytes=120 * 1024)
                 if html_resp.ok:
-                    scan_text_for_links(html_resp.text(120_000), "arXiv HTML 全文", html_url, explicit=True)
+                    cleaned_html = strip_non_content_html(html_resp.text(120_000))
+                    # Only treat links in arXiv HTML as candidates (verified strictly in Stage 5),
+                    # never blindly explicit unless found inside abstract/authors/explicit code sentence
+                    code_ctx_re = re.compile(
+                        r"(?:our\s+code|code\s+(?:is\s+)?available|official\s+(?:code|repo|implementation)|"
+                        r"project\s+page|source\s+code|released\s+at|implementation\s+(?:is\s+)?available)",
+                        re.IGNORECASE,
+                    )
+                    for u in extract_urls(cleaned_html):
+                        gh = normalize_github_repo(u)
+                        if gh:
+                            idx = cleaned_html.find(u)
+                            ctx = cleaned_html[max(0, idx - 240): idx + len(u) + 120] if idx >= 0 else ""
+                            is_code_ctx = bool(code_ctx_re.search(ctx))
+                            add_candidate(gh[0], gh[1], "arXiv HTML 全文", html_url, explicit=is_code_ctx)
+                        elif is_candidate_project_page(u):
+                            idx = cleaned_html.find(u)
+                            ctx = cleaned_html[max(0, idx - 200): idx + len(u) + 100] if idx >= 0 else ""
+                            if code_ctx_re.search(ctx) and not any(existing == u for existing, _ in project_pages):
+                                project_pages.append((u, "arXiv HTML 全文"))
 
         # 2d. Europe PMC datalinks / OpenAlex OA PDF & arXiv cross-link
         if paper.epmc_source and paper.epmc_id and budget_left() > 8:
@@ -1253,8 +1295,9 @@ class PaperResourceMatcher:
             method_hit = bool(method_name and method_name.lower() in visible.lower())
             if title_score >= 0.55 or (method_hit and DOMAIN_TERMS_RE.search(visible)):
                 verified_project_page = resp.final_url or proj_url
-                # Scan both raw HTML (catches hrefs) and visible text
-                for u in extract_urls(raw_html):
+                # Strip head/script/style/footer template boilerplate (e.g., Nerfies/Twemoji) before scanning URLs
+                content_html = strip_non_content_html(raw_html)
+                for u in extract_urls(content_html):
                     gh = normalize_github_repo(u)
                     if gh:
                         add_candidate(
@@ -1521,8 +1564,8 @@ class PaperResourceMatcher:
         readme_main, readme_refs = split_readme_main_and_refs(readme_text)
         main_and_desc = f"{full_name}\n{description}\n{readme_main}"
 
-        # Reject if README clearly belongs to a different paper (unless explicitly linked by our paper)
-        if not cand.explicit_in_paper and check_repo_belongs_to_different_paper(paper, readme_main, description):
+        # ALWAYS reject if README clearly belongs to a different paper/library (e.g., cited open_clip, twemoji)
+        if check_repo_belongs_to_different_paper(paper, readme_main, description):
             return None, ""
 
         # Compute factual match signals
@@ -1532,7 +1575,7 @@ class PaperResourceMatcher:
         title_ratio_main = title_overlap_ratio(paper.title, readme_main)
         strong_title_match = title_ratio_header >= 0.80 or title_ratio_main >= 0.90
 
-        method = extract_method_name(paper.title)
+        method = extract_method_name(paper.title) or extract_abstract_acronym(paper.raw_abstract)
         method_in_name = bool(method and normalize_text(method) in normalize_text(repo_name))
         method_in_main = bool(method and re.search(rf"\b{re.escape(method)}\b", main_and_desc, re.IGNORECASE))
         domain_hit = bool(DOMAIN_TERMS_RE.search(main_and_desc))
@@ -1602,13 +1645,34 @@ class PaperResourceMatcher:
 
         if cand.explicit_in_paper:
             src_lbl, _ = cand.sources[0]
+            # Even for links extracted from paper/project pages, require positive consistency with THIS paper
+            # so third-party libraries/templates (e.g. open_clip, twemoji, nerfies) are NEVER marked as 作者实现
+            direct_metadata_src = src_lbl in ("论文摘要", "arXiv 备注", "arXiv 原文页")
+            explicit_corroborated = (
+                arxiv_in_main
+                or doi_in_main
+                or title_ratio_header >= 0.55
+                or title_ratio_main >= 0.65
+                or (method_in_name and (domain_hit or is_placeholder))
+                or (method_in_main and domain_hit)
+                or (author_owner_match and (domain_hit or is_placeholder or direct_metadata_src))
+                or (author_header_hits >= 1 and domain_hit)
+                or (is_placeholder and (direct_metadata_src or domain_hit))
+            )
+            if not explicit_corroborated:
+                return None, ""
+
             evidence_bits.append(f"{src_lbl}明确给出该仓库链接")
             if arxiv_in_main:
                 evidence_bits.append(f"README 包含 arXiv:{paper.arxiv_id}")
             elif doi_in_main:
                 evidence_bits.append("README 包含目标 DOI")
-            elif strong_title_match:
+            elif strong_title_match or title_ratio_header >= 0.55:
                 evidence_bits.append("README 标题与目标论文一致")
+            elif method_in_name and domain_hit:
+                evidence_bits.append(f"仓库名匹配方法 {method} 且内容属于脑视觉解码领域")
+            elif author_owner_match:
+                evidence_bits.append("仓库维护者与论文作者姓名匹配")
             status = STATUS_AUTHOR_PLACEHOLDER if is_placeholder else STATUS_AUTHOR
             score = 100 - (5 if is_placeholder else 0)
         elif paper_identity_confirmed:

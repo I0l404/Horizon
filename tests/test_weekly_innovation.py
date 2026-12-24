@@ -96,9 +96,9 @@ class WeeklyInnovationTests(unittest.TestCase):
                     {
                         "theme_summary": "本周三篇论文聚焦跨被试脑视觉解码的统一表征与结构化条件对齐。",
                         "papers_brief": [
-                            {"id": 0, "zh": "统一多模态脑解码", "method_tag": "UniBraD", "key_takeaway": "共享脑 token 统一多任务。"},
-                            {"id": 1, "zh": "结构化条件重建", "method_tag": "MindPrism", "key_takeaway": "频率分离与 token 残差降低幻觉。"},
-                            {"id": 2, "zh": "去身份功能对齐", "method_tag": "DeID-Aligner", "key_takeaway": "DIT-GAT 抑制被试身份线索。"},
+                            {"id": 1, "zh": "统一多模态脑解码", "method_tag": "UniBraD", "key_takeaway": "共享脑 token 统一多任务。"},
+                            {"id": 2, "zh": "结构化条件重建", "method_tag": "MindPrism", "key_takeaway": "频率分离与 token 残差降低幻觉。"},
+                            {"id": 3, "zh": "去身份功能对齐", "method_tag": "DeID-Aligner", "key_takeaway": "DIT-GAT 抑制被试身份线索。"},
                         ],
                         "dimensions": [
                             {"name": "被试对齐", "comparison": "[1] 用共享脑 token，[3] 用去身份图注意力。", "gap": "缺少在相同被试划分下的直接对照。"},

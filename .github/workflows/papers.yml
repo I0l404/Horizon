@@ -20,8 +20,8 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: paper_resources_cache.json
-          key: fmri-resources-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: fmri-resources-v1-
+          key: fmri-resources-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fmri-resources-v2-
       - name: Select, match resources, and mail papers
         env:
           KEY: ${{ secrets.DEEPSEEK_API_KEY }}
